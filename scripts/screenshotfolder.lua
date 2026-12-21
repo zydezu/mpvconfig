@@ -43,8 +43,21 @@ local unpack = table.unpack or unpack
 
 local platform = mp.get_property_native('platform')
 
+-- Clipboard types for the formats that are copied as-is (everything else is
+-- handed over as a PNG, see screenshot_done)
+local mime_types = {
+    png = 'image/png',
+    jpg = 'image/jpeg',
+    jpeg = 'image/jpeg',
+}
+local applescript_types = {
+    png = '«class PNGf»',
+    jpg = '«class JPEG»',
+    jpeg = '«class JPEG»',
+}
+
 -- Build the command that puts the image file in the clipboard
-local function clipboard_command(path)
+local function clipboard_command(path, ext)
     if platform == 'windows' then
         return {
             'powershell', '-NoProfile', '-Command',
@@ -55,28 +68,46 @@ local function clipboard_command(path)
             )
         }
     elseif platform == 'darwin' then
-        -- png: «class PNGf»
-        local type = options.file_ext ~= '' and options.file_ext or 'PNG picture'
         return {
             'osascript', '-e', string.format(
             'set the clipboard to (read (POSIX file %q) as %s)',
-            path, type
+            path, applescript_types[ext] or applescript_types.png
         )
         }
     elseif os.getenv('XDG_SESSION_TYPE') == 'wayland' then
-        return { 'sh', '-c', ('wl-copy < %q'):format(path) }
+        return {
+            'sh', '-c',
+            ('wl-copy -t %s < %q'):format(mime_types[ext] or mime_types.png, path)
+        }
     else
-        local type = options.file_ext ~= '' and options.file_ext or 'image/png'
-        return { 'xclip', '-sel', 'c', '-t', type, '-i', path }
+        return {
+            'xclip', '-sel', 'c', '-t', (mime_types[ext] or mime_types.png), '-i', path
+        }
     end
 end
 
--- Copy an already saved screenshot to the clipboard
-local function clipshot(path)
-    mp.command_native_async({ 'run', unpack(clipboard_command(path)) }, function(suc, _, err)
-        print(suc and 'Copied screenshot to clipboard' or err)
-    end)
+local temp_files = {}
+
+-- Copy a screenshot to the clipboard, deleting it afterwards if it is temporary
+local function clipshot(path, ext, cleanup)
+    if cleanup then
+        temp_files[path] = true
+        -- give the clipboard owner some time to read the file first
+        mp.add_timeout(10, function()
+            temp_files[path] = nil
+            os.remove(path)
+        end)
+    end
+
+    mp.command_native_async({ 'run', unpack(clipboard_command(path, ext)) },
+        function(suc, _, err)
+            print(suc and 'Copied screenshot to clipboard' or err)
+        end)
 end
+
+mp.register_event('shutdown', function()
+    for path in pairs(temp_files) do os.remove(path) end
+end)
 
 local function sanitize_filename(name)
     return name and name:gsub('[\\/:*?"<>|]', '') or ""
@@ -153,17 +184,49 @@ local function init()
     set_screenshot_template()
 end
 
+-- Formats that apps can paste from the clipboard as they are
+local direct_copy = { png = true, jpg = true, jpeg = true }
+
+local function file_exists(path)
+    local f = io.open(path, 'rb')
+    if f then f:close() return true end
+    return false
+end
+
+local temp_count = 0
+local function temp_png_path()
+    temp_count = temp_count + 1
+    local dir = os.getenv('TMPDIR') or os.getenv('TEMP') or os.getenv('TMP') or '/tmp'
+    dir = dir:gsub('[/\\]+$', '')
+    return string.format('%s/mpv-clipshot-%d-%d.png', dir,
+        mp.get_property_number('pid') or 0, temp_count)
+end
+
 local function screenshot_done()
     local sub_pos = mp.get_property("sub-pos")
     mp.set_property("sub-pos", 100)
     local res = mp.command_native({ "screenshot" })
-    mp.set_property("sub-pos", sub_pos)
 
-    -- Reuse the file that was just written instead of taking a second
-    -- screenshot for the clipboard, so both get the same frame.
     if options.copy_to_clipboard and res and res.filename then
-        clipshot(res.filename)
+        local path = res.filename
+        local ext = (path:match('%.([%w]+)$') or ''):lower()
+        local cleanup = false
+
+        -- Reuse the file that was just written when possible, so both get the
+        -- same frame. For formats most apps can't paste (avif, webp, jxl, ...)
+        -- let mpv render a PNG of the frame instead.
+        if not direct_copy[ext] then
+            local tmp = temp_png_path()
+            mp.command_native({ "screenshot-to-file", tmp })
+            if file_exists(tmp) then
+                path, ext, cleanup = tmp, 'png', true
+            end
+        end
+
+        clipshot(path, ext, cleanup)
     end
+
+    mp.set_property("sub-pos", sub_pos)
 
     local msg = options.short_saved_message
         and "Screenshot saved"
