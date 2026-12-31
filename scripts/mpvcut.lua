@@ -413,6 +413,46 @@ local function resolve_gpu_encoder(codec_base)
     return encoder, quality_args, vaapi_vf, hw_device
 end
 
+-- run a one-frame encode to check GPU encoding codec support
+local encoder_support_cache = {}
+local function gpu_encoder_works(codec_base)
+    local gpu = get_gpu_type()
+    local encoder = resolve_gpu_encoder(codec_base)
+    if encoder_support_cache[encoder] ~= nil then
+        return encoder_support_cache[encoder]
+    end
+
+    local probe = { "ffmpeg", "-hide_banner", "-loglevel", "error" }
+    if gpu == "vaapi" then
+        table.insert(probe, "-vaapi_device")
+        table.insert(probe, detected_vaapi_device or options.vaapi_device)
+    end
+    table.insert(probe, "-f"); table.insert(probe, "lavfi")
+    table.insert(probe, "-i"); table.insert(probe, "color=c=black:s=256x256:r=1")
+    if gpu == "vaapi" then
+        table.insert(probe, "-vf"); table.insert(probe, "format=nv12,hwupload")
+    end
+    table.insert(probe, "-frames:v"); table.insert(probe, "1")
+    table.insert(probe, "-c:v"); table.insert(probe, encoder)
+    table.insert(probe, "-f"); table.insert(probe, "null")
+    table.insert(probe, "-")
+
+    local res = mp.command_native({
+        name = "subprocess",
+        args = probe,
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+    })
+    local ok = res ~= nil and res.status == 0
+    encoder_support_cache[encoder] = ok
+    if not ok then
+        local err = (res and res.stderr or ""):gsub("%s+", " ")
+        mp.msg.warn(encoder .. " unavailable (exit " .. tostring(res and res.status) .. "): " .. err:sub(-400))
+    end
+    return ok
+end
+
 -- Build an ffmpeg arg list for a re-encode job described by spec:
 --   gpu      bool        use GPU encoder (false = CPU/libx264/libx265/libsvtav1)
 --   scale    number|nil  cap output height to this value (nil = no cap)
@@ -516,6 +556,36 @@ local function build_encode_args(d, spec)
     return args
 end
 
+-- Runs an encode and retries a failed GPU job once on CPU
+local function run_encode_job(d, spec, result_path, args, used_gpu, is_retry)
+    mp.command_native_async({
+        name = "subprocess",
+        args = args,
+        playback_only = false,
+        capture_stdout = true,
+        capture_stderr = true,
+    }, function(success, result)
+        if success and result.status == 0 then
+            print("Saved clip!")
+            copy_to_clipboard(result_path)
+            return
+        end
+
+        local stderr = (result and result.stderr or ""):gsub("%s+", " ")
+        if used_gpu and not is_retry then
+            mp.msg.error("GPU encode failed, retrying on CPU: " .. stderr)
+            print("GPU encode failed - retrying on CPU...")
+            spec.gpu = false
+            local cpu_args = build_encode_args(d, spec)
+            table.insert(cpu_args, result_path)
+            run_encode_job(d, spec, result_path, cpu_args, false, true)
+        else
+            mp.msg.error("ffmpeg encode failed: " .. stderr)
+            print("Encoding failed!")
+        end
+    end)
+end
+
 local ACTIONS = {}
 
 -- Runtime toggles for the ENCODE action (cycled with key_cycle_encode_gpu / key_cycle_encode_cap_res)
@@ -523,34 +593,35 @@ local encode_use_gpu = options.encode_gpu_default
 local encode_cap_res = options.encode_cap_res_default
 
 ACTIONS.ENCODE = function(d)
-    local mode = (encode_use_gpu and "gpu" or "cpu")
+    local use_gpu = encode_use_gpu
+    local fell_back = false
+    if use_gpu and not gpu_encoder_works(options.encoding_type) then
+        use_gpu = false
+        fell_back = true
+    end
+
+    local mode = (use_gpu and "gpu" or "cpu")
         .. (encode_cap_res and string.format(" %dp", options.clip_resolution) or "")
     local file_extra_suffix = string.format("_FROM_%s_TO_%s (%s %s)",
         d.start_time_hms, d.end_time_hms, options.encoding_type, mode)
     local result_path = mp.utils.join_path(d.indir, string.format("%s%s.mp4", d.infile_noext, file_extra_suffix))
     if options.save_to_directory then result_path = check_paths(d, file_extra_suffix) end
 
-    local args = build_encode_args(d, {
-        gpu       = encode_use_gpu,
+    local spec = {
+        gpu       = use_gpu,
         scale     = encode_cap_res and options.clip_resolution or nil,
         codec     = options.encoding_type,
         audio_idx = get_audio_index(),
-    })
+    }
+    local args = build_encode_args(d, spec)
     table.insert(args, result_path)
 
-    print("Saving clip...")
-    mp.command_native_async({
-        name = "subprocess",
-        args = args,
-        playback_only = false,
-    }, function(success, result)
-        if success and result.status == 0 then
-            print("Saved clip!")
-            copy_to_clipboard(result_path)
-        else
-            print("Encoding failed!")
-        end
-    end)
+    if fell_back then
+        print(string.format("GPU cannot encode %s - using CPU...", options.encoding_type:upper()))
+    else
+        print("Saving clip...")
+    end
+    run_encode_job(d, spec, result_path, args, use_gpu, false)
 end
 
 ACTIONS.ENCODE_ANIMATED = function(d)

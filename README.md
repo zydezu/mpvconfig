@@ -40,7 +40,6 @@ Please note that many of these scripts have been slightly modified from their in
 | [autoloop](https://github.com/zydezu/mpvconfig/blob/main/scripts/autoloop.lua) loops files by default that are smaller than a set duration | None |
 | [autolyrics](https://github.com/zydezu/mpvconfig/blob/main/scripts/autolyrics.lua) tries to download lyrics and display them for said file | **Alt+m** - Request lyrics from musixmatch then netease if that fails<br>**Alt+n** - Request lyrics only from netease<br>**Alt+o** - Set lyrics start point to the current timestamp (if lyrics need to be synced) |
 | [copypaste](https://github.com/zydezu/mpvconfig/blob/main/scripts/copypaste.lua) Copy and paste file paths, URLs and timestamps | **Ctrl+c** - Copy file path or URL to clipboard<br>**Ctrl+v** - Paste file path or URL to playlist (auto-plays only if the player is at the end of the current video)<br>**o** - Open file location or URL in browser |
-| [detectdualsubs](https://github.com/zydezu/mpvconfig/blob/main/scripts/detectdualsubs.lua) Detects if there are two existing subtitles, one being an original script and the other being a translation (eg: English and Japanese subtitles) and displays them both on screen | **Ctrl+x** - Toggle dual subs on or off |
 | [loadaudiotracks](https://github.com/zydezu/mpvconfig/blob/main/scripts/loadaudiotracks.lua) Allows multiple audio tracks to be selected and played together | **Ctrl+z** - Toggle another audio track |
 | [modernx](https://github.com/zydezu/modernx) a modern OSC for mpv with many additional features | **z** - Cycle through audio tracks <br>**x** - Cycle through subtitle tracks <br>**p** - Pin or unpin the window <br>**Tab** - Show chapter list <br>**Ctrl+s** - Shuffle the current playlist <br>For more: [See repository](https://github.com/zydezu/modernx#buttons) |
 | [mpvcut](https://github.com/zydezu/mpvconfig/blob/main/scripts/mpvcut.lua) allows clipping a segment of a video | **z** - Mark start segment <br> **z (again)** - Clip the video <br> **Shift+z** - Cancel the clip <br> **a** - Change mode (copy, encode, compress) |
@@ -57,6 +56,11 @@ Please note that many of these scripts have been slightly modified from their in
 - [ ] modernx "Continue from ??:??" prompt?
 
 ## Updates
+
+### 2026-12-31
+
+- FIX: some binding changes
+- FIX: `mpvcut.lua` falls back to CPU encoding if the GPU can't encode a codec
 
 ### 2026-11-24
 

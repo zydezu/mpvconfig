@@ -7,7 +7,7 @@
     Skips sponsored segments of YouTube videos using data from https://github.com/ajayyy/SponsorBlock
 --]]
 
-local ON_WINDOWS = package.config:sub(1,1) ~= "/"
+local ON_WINDOWS = package.config:sub(1, 1) ~= "/"
 
 local options = {
     server_address = "https://sponsor.ajay.app",
@@ -103,7 +103,7 @@ options.local_database = false
 
 local utils = require "mp.utils"
 local function expand_path(path)
-   return mp.command_native({"expand-path", path})
+    return mp.command_native({ "expand-path", path })
 end
 
 local sponsorblock = mp.find_config_file("scripts/sponsorblock_shared/sponsorblock.py")
@@ -115,15 +115,15 @@ mp.msg.debug("database_file: " .. database_file)
 local youtube_id = nil
 local ranges = {}
 local init = false
-local segment = {a = 0, b = 0, progress = 0, first = true}
+local segment = { a = 0, b = 0, progress = 0, first = true }
 local retrying = false
-local last_skip = {uuid = "", dir = nil}
+local last_skip = { uuid = "", dir = nil }
 local speed_timer = nil
 local fade_timer = nil
 local fade_dir = nil
 local volume_before = mp.get_property_number("volume")
 local categories = {}
-local all_categories = {"sponsor", "intro", "outro", "interaction", "selfpromo", "preview", "music_offtopic", "filler"}
+local all_categories = { "sponsor", "intro", "outro", "interaction", "selfpromo", "preview", "music_offtopic", "filler" }
 local chapter_cache = {}
 
 for category in string.gmatch(options.skip_categories, "([^,]+)") do
@@ -131,8 +131,13 @@ for category in string.gmatch(options.skip_categories, "([^,]+)") do
 end
 
 local function file_exists(name)
-    local f = io.open(name,"r")
-    if f ~= nil then io.close(f) return true else return false end
+    local f = io.open(name, "r")
+    if f ~= nil then
+        io.close(f)
+        return true
+    else
+        return false
+    end
 end
 
 local function t_count(t)
@@ -184,8 +189,8 @@ local function create_chapter(chapter_title, chapter_time, is_start)
     local duration = mp.get_property_native("duration")
     table.insert(chapters,
         {
-            title="[SponsorBlock] " .. chapter_title,
-            time=(duration == nil or duration > chapter_time) and chapter_time or duration - .001
+            title = "[SponsorBlock] " .. chapter_title,
+            time = (duration == nil or duration > chapter_time) and chapter_time or duration - .001
         }
     )
     table.sort(chapters, time_sort)
@@ -255,9 +260,9 @@ local function getranges(_, exists, db, more)
         tostring(options.sha256_length)
     }
     if not legacy then
-        sponsors = mp.command_native({name = "subprocess", capture_stdout = true, playback_only = false, args = args})
+        sponsors = mp.command_native({ name = "subprocess", capture_stdout = true, playback_only = false, args = args })
     else
-        sponsors = utils.subprocess({args = args})
+        sponsors = utils.subprocess({ args = args })
     end
     mp.msg.debug("Got: " .. string.gsub(sponsors.stdout, "[\n\r]", ""))
     if not string.match(sponsors.stdout, "^%s*(.*%S)") then return end
@@ -316,7 +321,7 @@ local function skip_ads(name, pos)
                 mp.osd_message("[sponsorblock] skipping " .. t.category)
             end
             t.skipped = true
-            last_skip = {uuid = uuid, dir = nil}
+            last_skip = { uuid = uuid, dir = nil }
             if options.report_views or options.auto_upvote then
                 local args = {
                     options.python_path,
@@ -332,9 +337,9 @@ local function skip_ads(name, pos)
                     options.auto_upvote and "1" or ""
                 }
                 if not legacy then
-                    mp.command_native_async({name = "subprocess", playback_only = false, args = args}, function () end)
+                    mp.command_native_async({ name = "subprocess", playback_only = false, args = args }, function() end)
                 else
-                    utils.subprocess_detached({args = args})
+                    utils.subprocess_detached({ args = args })
                 end
             end
             if options.fast_forward ~= false then
@@ -388,21 +393,25 @@ local function vote(dir)
         dir
     }
     if not legacy then
-        mp.command_native_async({name = "subprocess", playback_only = false, args = args}, function () end)
+        mp.command_native_async({ name = "subprocess", playback_only = false, args = args }, function() end)
     else
-        utils.subprocess({args = args})
+        utils.subprocess({ args = args })
     end
     mp.osd_message("[sponsorblock] " .. updown .. "vote submitted")
 end
 
 function update()
-    mp.command_native_async({name = "subprocess", playback_only = false, args = {
-        options.python_path,
-        sponsorblock,
-        "update",
-        database_file,
-        options.server_address
-    }}, getranges)
+    mp.command_native_async({
+        name = "subprocess",
+        playback_only = false,
+        args = {
+            options.python_path,
+            sponsorblock,
+            "update",
+            database_file,
+            options.server_address
+        }
+    }, getranges)
 end
 
 local function submit_segment(category)
@@ -417,10 +426,17 @@ local function submit_segment(category)
         for category_id, category in pairs(all_categories) do
             local category_title = (category:gsub("^%l", string.upper):gsub("_", " "))
             category_list = category_list .. category_id .. ": " .. category_title .. "\n"
-            mp.add_forced_key_binding(tostring(category_id), "select_category_"..category, function() select_category(category) end)
-            mp.add_forced_key_binding("KP"..tostring(category_id), "kp_select_category_"..category, function() select_category(category) end)
+            mp.add_forced_key_binding(tostring(category_id), "select_category_" .. category,
+                function() select_category(category) end)
+            mp.add_forced_key_binding("KP" .. tostring(category_id), "kp_select_category_" .. category,
+                function() select_category(category) end)
         end
-        mp.osd_message(string.format("[sponsorblock] press a number to select category for segment: %.2d:%.2d:%.2d to %.2d:%.2d:%.2d\n\n" .. category_list .. "\nyou can press Shift+G again for default (Sponsor) or hide this message with g", math.floor(start_time/(60*60)), math.floor(start_time/60%60), math.floor(start_time%60), math.floor(end_time/(60*60)), math.floor(end_time/60%60), math.floor(end_time%60)), 30)
+        mp.osd_message(
+            string.format(
+                "[sponsorblock] press a number to select category for segment: %.2d:%.2d:%.2d to %.2d:%.2d:%.2d\n\n" ..
+                category_list .. "\nyou can press Shift+G again for default (Sponsor) or hide this message with g",
+                math.floor(start_time / (60 * 60)), math.floor(start_time / 60 % 60), math.floor(start_time % 60),
+                math.floor(end_time / (60 * 60)), math.floor(end_time / 60 % 60), math.floor(end_time % 60)), 30)
     else
         mp.osd_message("[sponsorblock] submitting segment...", 30)
         local submit
@@ -438,12 +454,12 @@ local function submit_segment(category)
             category or "sponsor"
         }
         if not legacy then
-            submit = mp.command_native({name = "subprocess", capture_stdout = true, playback_only = false, args = args})
+            submit = mp.command_native({ name = "subprocess", capture_stdout = true, playback_only = false, args = args })
         else
-            submit = utils.subprocess({args = args})
+            submit = utils.subprocess({ args = args })
         end
         if string.match(submit.stdout, "success") then
-            segment = {a = 0, b = 0, progress = 0, first = true}
+            segment = { a = 0, b = 0, progress = 0, first = true }
             mp.osd_message("[sponsorblock] segment submitted")
             if true then
                 clean_chapters()
@@ -456,12 +472,12 @@ local function submit_segment(category)
             mp.osd_message("[sponsorblock] segment submission failed, server is down. try again", 5)
         elseif string.match(submit.stdout, "400") then
             mp.osd_message("[sponsorblock] segment submission failed, impossible inputs", 5)
-            segment = {a = 0, b = 0, progress = 0, first = true}
+            segment = { a = 0, b = 0, progress = 0, first = true }
         elseif string.match(submit.stdout, "429") then
             mp.osd_message("[sponsorblock] segment submission failed, rate limited. try again", 5)
         elseif string.match(submit.stdout, "409") then
             mp.osd_message("[sponsorblock] segment already submitted", 3)
-            segment = {a = 0, b = 0, progress = 0, first = true}
+            segment = { a = 0, b = 0, progress = 0, first = true }
         else
             mp.osd_message("[sponsorblock] segment submission failed", 5)
         end
@@ -470,8 +486,8 @@ end
 
 function select_category(selected)
     for category in string.gmatch(options.categories, "([^,]+)") do
-        mp.remove_key_binding("select_category_"..category)
-        mp.remove_key_binding("kp_select_category_"..category)
+        mp.remove_key_binding("select_category_" .. category)
+        mp.remove_key_binding("kp_select_category_" .. category)
     end
     submit_segment(selected)
 end
@@ -479,8 +495,8 @@ end
 local function file_loaded()
     local initialized = init
     ranges = {}
-    segment = {a = 0, b = 0, progress = 0, first = true}
-    last_skip = {uuid = "", dir = nil}
+    segment = { a = 0, b = 0, progress = 0, first = true }
+    last_skip = { uuid = "", dir = nil }
     chapter_cache = {}
     local video_path = mp.get_property("path", "")
     mp.msg.debug("Path: " .. video_path)
@@ -537,9 +553,9 @@ local function file_loaded()
             options.display_name
         }
         if not legacy then
-            mp.command_native_async({name = "subprocess", playback_only = false, args = args}, function () end)
+            mp.command_native_async({ name = "subprocess", playback_only = false, args = args }, function() end)
         else
-            utils.subprocess_detached({args = args})
+            utils.subprocess_detached({ args = args })
         end
     end
     if not options.local_database or (not options.auto_update and file_exists(database_file)) then return end
@@ -584,24 +600,24 @@ end
 
 -- Automatically migrate files if needed
 for new, old in pairs({
-      [uid_path]      = expand_path("~~/scripts/sponsorblock_shared/sponsorblock.txt"),
-      [database_file] = expand_path("~~/scripts/sponsorblock_shared/sponsorblock.db"),
+    [uid_path]      = expand_path("~~/scripts/sponsorblock_shared/sponsorblock.txt"),
+    [database_file] = expand_path("~~/scripts/sponsorblock_shared/sponsorblock.db"),
 }) do
-   mp.msg.debug(old .. " → " .. new)
-   if file_exists(old) and not file_exists(new) and new ~= "" then
-      mp.msg.info("Migrating " .. old)
-      os.rename(old, new)
-   end
+    mp.msg.debug(old .. " → " .. new)
+    if file_exists(old) and not file_exists(new) and new ~= "" then
+        mp.msg.info("Migrating " .. old)
+        os.rename(old, new)
+    end
 end
 
-mp.register_event("file-loaded", function ()
+mp.register_event("file-loaded", function()
     file_loaded()
 
     if youtube_id and youtube_id ~= "" then
-        mp.command_native_async({"script-message", "sponsorblock-done"}, function() end)
+        mp.command_native_async({ "script-message", "sponsorblock-done" }, function() end)
     end
 end)
-mp.add_key_binding("g", "set_segment", set_segment)
-mp.add_key_binding("G", "submit_segment", submit_segment)
-mp.add_key_binding("h", "upvote_segment", function() return vote("1") end)
-mp.add_key_binding("H", "downvote_segment", function() return vote("0") end)
+mp.add_key_binding("ctrl+g", "set_segment", set_segment)
+mp.add_key_binding("ctrl+shift+g", "submit_segment", submit_segment)
+mp.add_key_binding("", "upvote_segment", function() return vote("1") end)
+mp.add_key_binding("", "downvote_segment", function() return vote("0") end)
