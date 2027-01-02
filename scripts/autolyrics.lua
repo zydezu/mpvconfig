@@ -103,6 +103,84 @@ local function get_metadata()
     return title, artist, album, duration
 end
 
+local function normalize_tokens(s)
+    s = (s or ""):lower()
+    s = s:gsub("[%p]", " ")
+    for _, ch in ipairs({"～", "：", "，", "。", "！", "？", "（", "）", "「", "」", "『", "』", "・", "—", "–", "…", "’", "‘", "“", "”", "　"}) do
+        s = s:gsub(ch, " ")
+    end
+    local tokens = {}
+    for tok in s:gmatch("%S+") do
+        tokens[#tokens + 1] = tok
+    end
+    return tokens
+end
+
+local function tokens_to_set(tokens)
+    local set = {}
+    for _, tok in ipairs(tokens) do
+        set[tok] = true
+    end
+    return set
+end
+
+local function is_subset(a, b)
+    if #a == 0 then
+        return false
+    end
+    local set_b = tokens_to_set(b)
+    for _, tok in ipairs(a) do
+        if not set_b[tok] then
+            return false
+        end
+    end
+    return true
+end
+
+local function titles_match(requested, candidate)
+    if not requested or not candidate then
+        return false
+    end
+    local a = normalize_tokens(requested)
+    local b = normalize_tokens(candidate)
+    if table.concat(a) == table.concat(b) then
+        return true
+    end
+    return is_subset(a, b) or is_subset(b, a)
+end
+
+local function artists_match(requested, candidate)
+    if not requested or not candidate then
+        return false
+    end
+    if requested:match("^%s*$") or candidate:match("^%s*$") then
+        return true
+    end
+    if requested:lower() == candidate:lower() then
+        return true
+    end
+    local ignored = {["the"] = true, ["and"] = true, ["feat"] = true, ["ft"] = true, ["with"] = true, ["vs"] = true, ["x"] = true}
+    local req_tokens = normalize_tokens(requested:gsub("[;&/,]", " "))
+    local cand_tokens = normalize_tokens(candidate:gsub("[;&/,]", " "))
+    local cand_set = tokens_to_set(cand_tokens)
+    for _, tok in ipairs(req_tokens) do
+        if not ignored[tok] and #tok > 1 and cand_set[tok] then
+            return true
+        end
+    end
+    local req_set = tokens_to_set(req_tokens)
+    for _, tok in ipairs(cand_tokens) do
+        if not ignored[tok] and #tok > 1 and req_set[tok] then
+            return true
+        end
+    end
+    return false
+end
+
+local function metadata_matches(title, artist, candidate_title, candidate_artist)
+    return titles_match(title, candidate_title) and artists_match(artist, candidate_artist)
+end
+
 local function strip_artists(lyrics)
     for _, pattern in pairs({'作词', '作詞', '作曲', '制作人', '编曲', '編曲', '詞', '曲'}) do
         lyrics = lyrics:gsub('%[[%d:%.]*] ?' .. pattern .. ' ?[:：] ?.-\n', '')
@@ -129,11 +207,34 @@ local function create_folder(path)
 	end
 end
 
+local function clean_lrc(lyrics)
+    if not lyrics:find("^%s*%[%d") then
+        return lyrics
+    end
+    local out = {}
+    local last_ts, last_text
+    for line in (lyrics .. "\n"):gmatch("(.-)\r?\n") do
+        local ts, text = line:match("^%[([%d:%.]+)%]%s*(.*)$")
+        if ts then
+            if text:match("%S") then
+                if not (ts == last_ts and text == last_text) then
+                    out[#out + 1] = "[" .. ts .. "] " .. text
+                    last_ts, last_text = ts, text
+                end
+            end
+        elseif line:match("%S") then
+            out[#out + 1] = line
+        end
+    end
+    return table.concat(out, "\n") .. "\n"
+end
+
 local function save_lyrics(lyrics)
-    if lyrics == "" or #lyrics < 100 then
+    if not lyrics or lyrics == "" or #lyrics < 100 then
         show_error("Lyrics not found")
         return
     end
+    lyrics = clean_lrc(lyrics)
 
     local current_sub_path = mp.get_property("current-tracks/sub/external-filename")
 
@@ -218,6 +319,7 @@ local function musixmatch_download()
     local response = curl({
         "curl",
         "--silent",
+        "--max-time", "15",
         "--get",
         "--cookie", "x-mxm-token-guid=" .. options.musixmatch_token, -- avoids a redirect
         "https://apic-desktop.musixmatch.com/ws/1.1/macro.subtitles.get",
@@ -260,6 +362,10 @@ local function musixmatch_download()
             show_error("Track data missing")
             return
         end
+        if not metadata_matches(title, artist, track.track_name, track.artist_name) then
+            show_error("Musixmatch match rejected: requested \"" .. title .. " - " .. artist .. "\", got \"" .. track.track_name .. " - " .. track.artist_name .. "\"")
+            return
+        end
         downloading_name = track.artist_name .. " - " .. track.track_name
 
         if track.has_subtitles == 1 then
@@ -294,10 +400,76 @@ local function musixmatch_download()
     save_lyrics(lyrics)
 end
 
+local function embedded_download()
+    local metadata = mp.get_property_native("metadata")
+    if not metadata then
+        return false
+    end
+    local lyrics
+    for k, v in pairs(metadata) do
+        local lk = k:lower()
+        if type(v) == "string" and (lk == "lyrics" or lk == "syncedlyrics" or lk == "unsyncedlyrics") then
+            if not lyrics or #v > #lyrics then
+                lyrics = v
+            end
+        end
+    end
+    if not lyrics or not lyrics:match("%[%d+:%d+") then
+        return false
+    end
+    mp.msg.info("Using lyrics embedded in file metadata")
+    local title = metadata.title or metadata.TITLE or metadata.Title or ""
+    local artist = metadata.artist or metadata.ARTIST or metadata.Artist or metadata.album_artist or metadata.ALBUM_ARTIST or metadata["ALBUM ARTIST"] or ""
+    downloading_name = artist ~= "" and (artist .. " - " .. title) or title
+    save_lyrics(lyrics)
+    return got_lyrics
+end
+
+local function lrclib_candidate_matches(title, artist, duration, item)
+    if type(item) ~= "table" or not item.trackName or item.instrumental then
+        return false
+    end
+    if not titles_match(title, item.trackName) then
+        return false
+    end
+    local diff = (duration and duration > 0 and item.duration) and math.abs(item.duration - duration) or nil
+    if diff and diff > 15 then
+        return false
+    end
+    if artists_match(artist, item.artistName or "") then
+        return true
+    end
+    return diff ~= nil and diff <= 5
+end
+
+local function lrclib_pick_candidate(results, title, artist, album, duration)
+    local best, best_score
+    for _, item in ipairs(results) do
+        if lrclib_candidate_matches(title, artist, duration, item) then
+            local diff = (duration and duration > 0 and item.duration) and math.abs(item.duration - duration) or 0
+            local score = 0
+            if item.syncedLyrics and item.syncedLyrics ~= "" then
+                score = score + 100
+            end
+            score = score - diff * 2
+            if item.trackName:lower() == title:lower() then
+                score = score + 30
+            end
+            if album and album ~= "" and item.albumName and item.albumName:lower() == album:lower() then
+                score = score + 20
+            end
+            if not best_score or score > best_score then
+                best, best_score = item, score
+            end
+        end
+    end
+    return best
+end
+
 local function lrclib_download()
     local title, artist, album, duration = get_metadata()
 
-    if not title or not artist or not album or not duration then
+    if not title or not artist then
         return
     end
 
@@ -306,6 +478,7 @@ local function lrclib_download()
     local response = curl({
         "curl",
         "--silent",
+        "--max-time", "15",
         "--get",
         "https://lrclib.net/api/get",
         "--data-urlencode", "track_name=" .. title,
@@ -314,17 +487,72 @@ local function lrclib_download()
         "--data-urlencode", "duration=" .. duration,
     })
 
-    if not response or not response.artistName or not response.trackName then
+    local best
+    if response and response.trackName then
+        if response.instrumental == true then
+            show_error("This is an instrumental track")
+            return
+        end
+        if lrclib_candidate_matches(title, artist, duration, response) then
+            best = response
+        else
+            show_error("lrclib match rejected: requested \"" .. title .. " - " .. artist .. "\", got \"" .. response.trackName .. " - " .. (response.artistName or "") .. "\"")
+        end
+    end
+
+    if not best then
+        local results = curl({
+            "curl",
+            "--silent",
+            "--max-time", "15",
+            "--get",
+            "https://lrclib.net/api/search",
+            "--data-urlencode", "track_name=" .. title,
+            "--data-urlencode", "artist_name=" .. artist,
+        })
+        if type(results) == "table" and results[1] then
+            best = lrclib_pick_candidate(results, title, artist, album, duration)
+        end
+    end
+
+    if not best then
+        local results = curl({
+            "curl",
+            "--silent",
+            "--max-time", "15",
+            "--get",
+            "https://lrclib.net/api/search",
+            "--data-urlencode", "q=" .. title .. " " .. artist,
+        })
+        if type(results) == "table" and results[1] then
+            best = lrclib_pick_candidate(results, title, artist, album, duration)
+        end
+    end
+
+    if not best then
+        local results = curl({
+            "curl",
+            "--silent",
+            "--max-time", "15",
+            "--get",
+            "https://lrclib.net/api/search",
+            "--data-urlencode", "track_name=" .. title,
+        })
+        if type(results) == "table" and results[1] then
+            best = lrclib_pick_candidate(results, title, artist, album, duration)
+        end
+    end
+
+    if not best then
         return
     end
 
-    if response.instrumental == true then
-        show_error("This is an instrumental track")
-        return
+    downloading_name = (best.artistName or artist) .. " - " .. best.trackName
+    local lyrics = best.syncedLyrics
+    if not lyrics or lyrics == "" then
+        lyrics = best.plainLyrics
     end
-
-    downloading_name = response.artistName .. " - " .. response.trackName
-    save_lyrics(response.syncedLyrics)
+    save_lyrics(lyrics)
 end
 
 local function auto_download()
@@ -332,14 +560,16 @@ local function auto_download()
         print("Subs previously downloaded - not downloading again")
     else
         got_lyrics = false
-        musixmatch_download()
-        if not got_lyrics then
+        if not embedded_download() then
             lrclib_download()
+            if not got_lyrics then
+                musixmatch_download()
+            end
         end
         if without_timestamps then
             mp.osd_message("Lyrics without timestamps downloaded automatically")
         end
-        if not got_lyrics then
+        if not got_lyrics and not without_timestamps then
             show_error("Lyrics not found")
         end
     end
